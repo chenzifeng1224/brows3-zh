@@ -457,8 +457,11 @@ export default function ObjectPreviewDialog({
                     height="100%"
                     defaultLanguage={getEditorLanguage(filename, contentType)}
                     value={editedContent}
-                    options={{ 
+                    options={{
                         readOnly: !isEditing || isSaving,
+                        // 保证编辑器内右键菜单可用，且不被外层 overflow: hidden 裁剪
+                        contextmenu: true,
+                        fixedOverflowWidgets: true,
                         minimap: { enabled: true },
                         scrollBeyondLastLine: false,
                         fontSize: 14,

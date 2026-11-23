@@ -24,8 +24,13 @@ export function useClipboardShortcuts() {
       const key = e.key.toLowerCase();
       if (key !== 'v') return;
 
-      // Paste is restricted in browsers, so we handle it manually for editable fields.
+      // Monaco 自己管理隐藏 textarea 的粘贴与撤销栈；再用 setRangeText 注入会让编辑器收不到输入。
       const activeElement = document.activeElement;
+      if (activeElement instanceof Element && activeElement.closest('.monaco-editor')) {
+        return;
+      }
+
+      // Paste is restricted in browsers, so we handle it manually for editable fields.
       if (
         activeElement &&
         ((activeElement instanceof HTMLInputElement && activeElement.type !== 'checkbox') || activeElement instanceof HTMLTextAreaElement) &&
