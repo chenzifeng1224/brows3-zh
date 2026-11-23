@@ -147,7 +147,8 @@ pub async fn queue_url_imports(
                 }
             } else { None };
             let mut job = TransferJob::new(TransferType::Upload, p.id.clone(), bucket.clone(), region, key, Default::default(), 0)
-                .with_group(group, format!("URL 导入至 s3://{bucket}/{prefix}"));
+                .with_group(group, format!("URL 导入至 s3://{bucket}/{prefix}"))
+                .with_public_read();
             job.url_import = Some(UrlSource { max_attempts: entry.max_attempts, url: entry.url, headers: entry.headers, max_bytes: entry.max_bytes, sha256: entry.sha256, expected_etag, profile_identity: p.cache_identity() });
             Ok::<_, AppError>(job)
         }

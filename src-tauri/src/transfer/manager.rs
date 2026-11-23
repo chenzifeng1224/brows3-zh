@@ -5,7 +5,7 @@ use crate::s3::{
 };
 use aws_sdk_s3::error::{DisplayErrorContext, ProvideErrorMetadata};
 use aws_sdk_s3::primitives::ByteStream;
-use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
+use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart, ObjectCannedAcl};
 use aws_sdk_s3::Client;
 use aws_smithy_types::byte_stream::Length;
 use std::collections::{HashMap, VecDeque};
@@ -375,6 +375,7 @@ impl TransferManager {
                     new_job.url_import = job.url_import.clone();
                     new_job.restore_guard = job.restore_guard.clone();
                     new_job.bandwidth_limit = job.bandwidth_limit;
+                    new_job.public_read = job.public_read;
 
                     // Preserve grouping info
                     new_job.parent_group_id = job.parent_group_id.clone();
@@ -763,14 +764,20 @@ impl TransferManager {
             if let Some(attributes) = &attributes {
                 request = super::sync::apply_put(request, attributes);
             }
-            let without_acl = if let Some(attributes) = &attributes {
+            if job.public_read {
+                request = request.acl(ObjectCannedAcl::PublicRead);
+            }
+            let needs_acl_fallback =
+                job.public_read || attributes.as_ref().is_some_and(|a| a.acl.is_some());
+            let without_acl = if needs_acl_fallback {
                 let body = ByteStream::from_path(&job.local_path)
                     .await
                     .map_err(|e| crate::error::AppError::IoError(e.to_string()))?;
-                let request = client
+                let mut request = client
                     .put_object()
                     .bucket(&job.bucket)
                     .key(&job.key)
+                    .content_type(content_type)
                     .set_if_match(expected_etag.map(str::to_owned))
                     .set_if_none_match(expected_etag.is_none().then(|| "*".into()))
                     .body(super::speed::track_limited(
@@ -779,13 +786,14 @@ impl TransferManager {
                         offset,
                         job.bandwidth_limit.unwrap_or(0),
                     ));
-                Some(
-                    super::sync::apply_put(request, attributes)
+                if let Some(attributes) = &attributes {
+                    request = super::sync::apply_put(request, attributes)
                         .set_grant_full_control(None)
                         .set_grant_read(None)
                         .set_grant_read_acp(None)
-                        .set_grant_write_acp(None),
-                )
+                        .set_grant_write_acp(None);
+                }
+                Some(request)
             } else {
                 None
             };
@@ -794,12 +802,12 @@ impl TransferManager {
                 if result.as_ref().err().is_some_and(|e| {
                     e.as_service_error().and_then(|s| s.code())
                         == Some("AccessControlListNotSupported")
-                }) && attributes.as_ref().is_some_and(|a| a.acl.is_some())
+                }) && needs_acl_fallback
                 {
                     // Explicit bucket-owner-enforced rejection: retry without ACL grants,
                     // preserving the same If-Match and every other object attribute.
                     without_acl
-                        .expect("replacement attributes were checked")
+                        .expect("replacement request was built when an ACL was requested")
                         .send()
                         .await
                 } else {
@@ -851,13 +859,19 @@ impl TransferManager {
         if let Some(attributes) = attributes {
             create_request = super::sync::apply_multipart(create_request, attributes);
         }
+        if job.public_read {
+            create_request = create_request.acl(ObjectCannedAcl::PublicRead);
+        }
+        let needs_acl_fallback =
+            job.public_read || attributes.is_some_and(|a| a.acl.is_some());
         let create_send = async {
             let result = create_request.clone().send().await;
             if result.as_ref().err().is_some_and(|e| {
                 e.as_service_error().and_then(|s| s.code()) == Some("AccessControlListNotSupported")
-            }) && attributes.is_some_and(|a| a.acl.is_some())
+            }) && needs_acl_fallback
             {
                 create_request
+                    .set_acl(None)
                     .set_grant_full_control(None)
                     .set_grant_read(None)
                     .set_grant_read_acp(None)

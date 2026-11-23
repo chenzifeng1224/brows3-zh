@@ -156,7 +156,8 @@ pub async fn queue_upload(
         key,
         path,
         actual_size,
-    );
+    )
+    .with_public_read();
 
     let job_id = job.id.clone();
 
@@ -334,7 +335,8 @@ pub async fn queue_folder_upload(
             path,
             size,
         )
-        .with_group(group_id.clone(), group_name.clone());
+        .with_group(group_id.clone(), group_name.clone())
+        .with_public_read();
 
         queued.push(job);
     }

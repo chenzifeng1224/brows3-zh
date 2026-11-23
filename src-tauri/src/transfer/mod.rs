@@ -51,6 +51,10 @@ pub struct TransferJob {
     pub restore_guard: Option<crate::s3::versions::RestoreGuard>,
     #[serde(default)]
     pub bandwidth_limit: Option<u64>,
+    /// 上传完成后对象是否公开可读（canned ACL: public-read）。
+    /// 旧版任务日志没有该字段，反序列化时默认为 false。
+    #[serde(default)]
+    pub public_read: bool,
     #[serde(skip)]
     pub download_destination: Option<std::sync::Arc<download::DownloadDestination>>,
     pub transfer_type: TransferType,
@@ -115,6 +119,7 @@ impl TransferJob {
             remote_source: None,
             restore_guard: None,
             bandwidth_limit: None,
+            public_read: false,
             download_destination: None,
             transfer_type,
             status: TransferStatus::Pending,
@@ -133,6 +138,12 @@ impl TransferJob {
     pub fn with_group(mut self, group_id: String, name: String) -> Self {
         self.parent_group_id = Some(group_id);
         self.group_name = Some(name);
+        self
+    }
+
+    /// 手动上传（文件/文件夹/拖拽）默认公开可读。
+    pub fn with_public_read(mut self) -> Self {
+        self.public_read = true;
         self
     }
 }
