@@ -53,7 +53,8 @@ import {
 } from '@mui/icons-material';
 import { useObjects } from '@/hooks/useObjects';
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { operationsApi, transferApi, objectApi, S3Object, copyToClipboard } from '@/lib/tauri';
+import { operationsApi, transferApi, objectApi, S3Object, copyToClipboard, isTauri } from '@/lib/tauri';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useTransferStore } from '@/store/transferStore';
 import { useClipboardStore } from '@/store/clipboardStore';
@@ -287,6 +288,7 @@ function BucketContent() {
   );
 
   const [isUploading, setIsUploading] = useState(false);
+  const [isDragActive, setIsDragActive] = useState(false);
   const [uploadMenuAnchor, setUploadMenuAnchor] = useState<null | HTMLElement>(null);
   const [urlImportScope, setUrlImportScope] = useState<string | null>(null);
   const [publicLinks, setPublicLinks] = useState<{ scope: string; keys: string[] } | null>(null);
@@ -628,6 +630,52 @@ function BucketContent() {
   }, []); // Empty deps - we use refs for latest values
 
   // Restored Actions
+  const enqueueUploadPaths = useCallback(async (paths: string[]) => {
+    if (!bucketName || paths.length === 0) return;
+    if (!activeProfileId) {
+      displayError('请先选择一个配置后再上传');
+      return;
+    }
+
+    setIsUploading(true);
+    let count = 0;
+    const failures: string[] = [];
+
+    try {
+      for (const file of paths) {
+        const filename = file.split(/[/\\]/).pop() || 'uploaded-file';
+        try {
+          const key = prefix + filename;
+          const jobId = await transferApi.queueUpload(bucketName, bucketRegion, key, file, 0, activeProfileId);
+
+          addJob({
+            id: jobId,
+            profile_id: activeProfileId,
+            transfer_type: 'Upload',
+            bucket: bucketName,
+            bucket_region: bucketRegion,
+            key: key,
+            local_path: file,
+            total_bytes: 0,
+            processed_bytes: 0,
+            status: 'Pending',
+            created_at: Date.now()
+          });
+          count++;
+        } catch (err) {
+          failures.push(`${filename}：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      if (count > 0) displaySuccess(`已排队上传 ${count} 个文件`, '/uploads');
+      if (failures.length > 0) {
+        displayError(`${failures.length} 个文件未能上传`, failures.join('\n'));
+      }
+    } finally {
+      setIsUploading(false);
+    }
+  }, [bucketName, bucketRegion, prefix, activeProfileId, addJob, displaySuccess, displayError]);
+
   const handleUploadFiles = async () => {
     setUploadMenuAnchor(null);
     if (!bucketName) return;
@@ -638,37 +686,11 @@ function BucketContent() {
       });
 
       if (selected) {
-        setIsUploading(true);
         const files = Array.isArray(selected) ? selected : [selected];
-        let count = 0;
-
-        for (const file of files) {
-           const filename = file.split(/[/\\]/).pop() || 'uploaded-file';
-           const key = prefix + filename;
-
-           const jobId = await transferApi.queueUpload(bucketName, bucketRegion, key, file, 0, activeProfileId);
-
-           addJob({
-              id: jobId,
-              profile_id: activeProfileId || '',
-              transfer_type: 'Upload',
-              bucket: bucketName,
-              bucket_region: bucketRegion,
-              key: key,
-              local_path: file,
-              total_bytes: 0,
-              processed_bytes: 0,
-              status: 'Pending',
-              created_at: Date.now()
-           });
-           count++;
-        }
-        displaySuccess(`已排队上传 ${count} 个文件`, '/uploads');
+        await enqueueUploadPaths(files);
       }
     } catch (err) {
       displayError(`上传失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setIsUploading(false);
     }
   };
 
@@ -700,6 +722,43 @@ function BucketContent() {
         setIsUploading(false);
     }
   };
+
+  // 拖拽文件到页面即可上传到当前前缀（Tauri 原生拖放事件，path 为本地绝对路径）
+  useEffect(() => {
+    if (!isTauri() || !bucketName) return;
+
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter' || payload.type === 'over') {
+          setIsDragActive(true);
+          return;
+        }
+        if (payload.type === 'leave') {
+          setIsDragActive(false);
+          return;
+        }
+        setIsDragActive(false);
+        if (payload.paths.length > 0) {
+          void enqueueUploadPaths(payload.paths);
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((err) => {
+        console.warn('拖拽上传监听注册失败：', err);
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [bucketName, enqueueUploadPaths]);
 
   const handleCreateFolder = async () => {
     if (!bucketName || !newFolderName.trim()) return;
@@ -1085,7 +1144,30 @@ function BucketContent() {
   }
 
   return (
-    <Box sx={{ p: 1, mt: 1, height: '100%', display: 'flex', flexDirection: 'column' }}>
+    <Box sx={{ position: 'relative', p: 1, mt: 1, height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {isDragActive && (
+        <Box sx={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 20,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          border: '2px dashed',
+          borderColor: 'primary.main',
+          borderRadius: 2,
+          bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(144, 202, 249, 0.12)' : 'rgba(25, 118, 210, 0.08)',
+          pointerEvents: 'none',
+        }}>
+          <Box sx={{ textAlign: 'center', px: 4, py: 3, borderRadius: 2, bgcolor: 'background.paper', boxShadow: 6 }}>
+            <CloudUploadIcon sx={{ fontSize: 48, color: 'primary.main' }} />
+            <Typography variant="h6" fontWeight={700} sx={{ mt: 1 }}>松开鼠标即可上传</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              目标：s3://{bucketName}/{prefix}
+            </Typography>
+          </Box>
+        </Box>
+      )}
       {/* Header & Breadcrumbs */}
       <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 2 }}>
         <IconButton onClick={handleBack} size="small">
