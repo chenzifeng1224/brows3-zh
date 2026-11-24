@@ -13,7 +13,7 @@ import {
   Save as SaveIcon,
   ContentCopy as CopyIcon,
 } from '@mui/icons-material';
-import { copyToClipboard, objectApi } from '@/lib/tauri';
+import { copyToClipboard, isTauri, objectApi } from '@/lib/tauri';
 import Editor from '@monaco-editor/react';
 import { toast } from '@/store/toastStore';
 import { BaseDialog } from '../common/BaseDialog';
@@ -63,6 +63,9 @@ export default function ObjectPreviewDialog({
   const [presignedUrl, setPresignedUrl] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(startInEditMode);
   const [isSaving, setIsSaving] = useState(false);
+  // Monaco 的快捷键回调在挂载时注册一次，用 ref 读取最新的编辑/保存状态
+  const isEditingRef = useRef(isEditing);
+  const isSavingRef = useRef(isSaving);
   const [textIdentity, setTextIdentity] = useState<{ etag: string | null; profileId: string } | null>(null);
   const [reloadAttempt, setReloadAttempt] = useState(0);
   const [loadedObjectKey, setLoadedObjectKey] = useState('');
@@ -77,6 +80,9 @@ export default function ObjectPreviewDialog({
     const opener = document.activeElement as HTMLElement | null;
     return () => { queueMicrotask(() => { if (opener?.isConnected) opener.focus({ preventScroll: true }); }); };
   }, [open]);
+
+  useEffect(() => { isEditingRef.current = isEditing; }, [isEditing]);
+  useEffect(() => { isSavingRef.current = isSaving; }, [isSaving]);
 
   const filename = getObjectName(objectKey);
   const ext = getObjectExtension(filename);
@@ -472,6 +478,76 @@ export default function ObjectPreviewDialog({
                     }}
                     theme={theme.palette.mode === 'dark' ? 'vs-dark' : 'light'}
                     onChange={(val) => setEditedContent(val || '')}
+                    onMount={(editor, monaco) => {
+                      // Tauri WebView 里 Monaco 的原生剪贴板快捷键不可靠，改用 Tauri 剪贴板插件读写
+                      if (!isTauri()) return;
+
+                      const readClipboard = async (): Promise<string> => {
+                        const { readText } = await import('@tauri-apps/plugin-clipboard-manager');
+                        return (await readText()) ?? '';
+                      };
+
+                      const copySelection = async (): Promise<boolean> => {
+                        const model = editor.getModel();
+                        if (!model) return false;
+                        const selections = editor.getSelections() ?? [];
+                        let text = selections
+                          .filter(selection => !selection.isEmpty())
+                          .map(selection => model.getValueInRange(selection))
+                          .join('\n');
+                        if (!text) {
+                          const position = editor.getPosition();
+                          if (position) text = model.getLineContent(position.lineNumber) + '\n';
+                        }
+                        if (!text) return false;
+                        try {
+                          await copyToClipboard(text);
+                          return true;
+                        } catch (err) {
+                          console.warn('复制到剪贴板失败：', err);
+                          return false;
+                        }
+                      };
+
+                      const cutSelection = async () => {
+                        if (isSavingRef.current) return;
+                        if (!(await copySelection())) return;
+                        // 只读预览下按剪切视为要编辑，直接进入编辑态（不自动保存）
+                        if (!isEditingRef.current) {
+                          isEditingRef.current = true;
+                          setIsEditing(true);
+                        }
+                        const selections = editor.getSelections() ?? [];
+                        if (selections.length === 0) return;
+                        editor.executeEdits('cut', selections.map(selection => ({ range: selection, text: '' })));
+                        editor.focus();
+                      };
+
+                      const pasteClipboard = async () => {
+                        if (isSavingRef.current) return;
+                        let text = '';
+                        try {
+                          text = await readClipboard();
+                        } catch (err) {
+                          console.warn('读取剪贴板失败：', err);
+                          return;
+                        }
+                        if (!text) return;
+                        // 只读预览下按粘贴视为要编辑，直接进入编辑态（不自动保存）
+                        if (!isEditingRef.current) {
+                          isEditingRef.current = true;
+                          setIsEditing(true);
+                        }
+                        const selections = editor.getSelections() ?? [];
+                        if (selections.length === 0) return;
+                        editor.executeEdits('paste', selections.map(selection => ({ range: selection, text, forceMoveMarkers: true })));
+                        editor.focus();
+                      };
+
+                      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, () => { void copySelection(); });
+                      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, () => { void cutSelection(); });
+                      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV, () => { void pasteClipboard(); });
+                    }}
                     loading={<CircularProgress size={32} />}
                  />
                </Box>
