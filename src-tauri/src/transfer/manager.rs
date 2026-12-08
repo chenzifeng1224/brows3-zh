@@ -717,6 +717,12 @@ impl TransferManager {
         attributes: Option<&super::sync::Attributes>,
     ) -> crate::error::Result<()> {
         let expected_etag = job.destination_etag();
+        // 手动上传（文件选择、拖拽、文件夹）允许覆盖已存在对象；只有同步、URL 导入、
+        // 版本恢复这类带并发语义的写入才保留 If-Match / If-None-Match 条件。
+        let conditional_write = job.sync_source.is_some()
+            || job.url_import.is_some()
+            || job.restore_guard.is_some();
+        let if_none_match = conditional_write && expected_etag.is_none();
         let offset = job.remote_source.as_ref().map_or(0, |s| s.size);
         let metadata = tokio::fs::metadata(&job.local_path)
             .await
@@ -758,7 +764,7 @@ impl TransferManager {
                 .bucket(&job.bucket)
                 .key(&job.key)
                 .content_type(content_type)
-                .set_if_none_match(expected_etag.is_none().then(|| "*".into()))
+                .set_if_none_match(if_none_match.then(|| "*".into()))
                 .set_if_match(expected_etag.map(str::to_owned))
                 .body(body);
             if let Some(attributes) = &attributes {
@@ -779,7 +785,7 @@ impl TransferManager {
                     .key(&job.key)
                     .content_type(content_type)
                     .set_if_match(expected_etag.map(str::to_owned))
-                    .set_if_none_match(expected_etag.is_none().then(|| "*".into()))
+                    .set_if_none_match(if_none_match.then(|| "*".into()))
                     .body(super::speed::track_limited(
                         body,
                         job.progress.clone(),
@@ -849,6 +855,11 @@ impl TransferManager {
         file_size: u64,
         attributes: Option<&super::sync::Attributes>,
     ) -> crate::error::Result<()> {
+        // 与单段上传一致：手动上传允许覆盖，条件写只用于同步/URL 导入/版本恢复。
+        let conditional_write = job.sync_source.is_some()
+            || job.url_import.is_some()
+            || job.restore_guard.is_some();
+        let if_none_match = conditional_write && job.destination_etag().is_none();
         self.ensure_multipart_job_active(&job.id).await?;
         let plan = plan_multipart_upload(file_size)?;
         let mut create_request = client
@@ -994,7 +1005,7 @@ impl TransferManager {
             }
             let complete_send = client
                 .complete_multipart_upload()
-                .set_if_none_match(job.destination_etag().is_none().then(|| "*".into()))
+                .set_if_none_match(if_none_match.then(|| "*".into()))
                 .set_if_match(job.destination_etag().map(str::to_owned))
                 .bucket(&job.bucket)
                 .key(&job.key)
