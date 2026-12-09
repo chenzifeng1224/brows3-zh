@@ -181,7 +181,17 @@ const VirtuosoTableHead = memo(function VirtuosoTableHead(props: TableSectionPro
 
 const VirtuosoTableRow = memo(function VirtuosoTableRow({ item, ...props }: TableRowElementProps) {
   void item;
-  return <TableRow hover {...props} sx={{ bgcolor: 'background.paper' }} />;
+  return (
+    <TableRow
+      hover
+      {...props}
+      sx={{
+        bgcolor: 'background.paper',
+        // 单元格自带 background.paper 会遮住行级 hover 背景，需在单元格层面覆盖
+        '&:hover td, &:hover th': { bgcolor: '#C4CDD5' },
+      }}
+    />
+  );
 });
 
 const VirtuosoTableBody = memo(function VirtuosoTableBody(props: TableSectionProps) {
