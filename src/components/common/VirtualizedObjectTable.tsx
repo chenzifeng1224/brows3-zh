@@ -45,6 +45,15 @@ const getExt = (name: string): string => {
   return i > 0 ? name.slice(i + 1).toLowerCase() : '';
 };
 
+// 文件列表修改时间：YYYY/MM/DD-HH:mm（本地时区，24 小时制）
+const formatModifiedTime = (value: string | null): string => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}-${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
 // File icon lookup - cached for performance
 const ICON_STYLES = { fontSize: 18 };
 const ICON_MAP: Record<string, React.ReactNode> = {
@@ -291,7 +300,7 @@ const RowContent = memo(function RowContent({
       <TableCell align="right" sx={{ width: 80, py: 0.5, fontFamily: 'monospace', fontSize: '0.75rem', whiteSpace: 'nowrap', bgcolor: 'background.paper' }}>
         {row.isFolder ? '—' : formatSize(row.size)}
       </TableCell>
-      <TableCell align="right" sx={{ width: 100, py: 0.5, fontSize: '0.75rem', color: 'text.secondary', bgcolor: 'background.paper' }}>
+      <TableCell align="right" sx={{ width: 150, py: 0.5, fontSize: '0.75rem', color: 'text.secondary', whiteSpace: 'nowrap', bgcolor: 'background.paper' }}>
         {row.modified || '—'}
       </TableCell>
       <TableCell sx={{ width: 80, py: 0.25, bgcolor: 'background.paper' }}>
@@ -373,7 +382,7 @@ export const VirtualizedObjectTable = memo(function VirtualizedObjectTable({
         name: parts[parts.length - 1] || obj.key,
         isFolder: false,
         size: obj.size,
-        modified: obj.last_modified ? new Date(obj.last_modified).toLocaleDateString() : '',
+        modified: formatModifiedTime(obj.last_modified),
         modifiedTimestamp: obj.last_modified ? new Date(obj.last_modified).getTime() : 0,
         storageClass: obj.storage_class || 'STANDARD',
       });
@@ -427,7 +436,7 @@ export const VirtualizedObjectTable = memo(function VirtualizedObjectTable({
       </TableCell>
       <TableCell 
         align="right"
-        sx={{ width: 140, bgcolor: 'background.default', cursor: 'pointer', fontWeight: 600 }}
+        sx={{ width: 150, bgcolor: 'background.default', cursor: 'pointer', fontWeight: 600, whiteSpace: 'nowrap' }}
         onClick={() => onSortChange('date')}
       >
         修改时间 {sortField === 'date' && (sortDirection === 'asc' ? '↑' : '↓')}
